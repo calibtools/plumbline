@@ -448,3 +448,74 @@ def test_two_boards_with_two_cameras_in_the_window(tmp_path):
     again = Project.load(str(next(out.glob("*.plumbline*"))))
     assert again.board_count == 2 and again.camera_count == 2 and len(again.per_board_of(1)) == 2
     win.close()
+
+
+def test_four_boards_each_seen_from_board_1(camera):
+    """The most boards the window takes: two by two, each tilted its own way."""
+    from plumbline.core.boards import MOST_BOARDS
+
+    assert MOST_BOARDS == 4
+    board = Target(CHARUCO, 7, 5, 30.0, 22.0, "DICT_5X5_250")
+    wide = Target(CHARUCO, 14, 10, 30.0, 22.0, "DICT_5X5_250")      # the four laid flat: for the poses only
+    pts = board.object_points().astype(np.float64)
+    places = [(np.eye(3), np.zeros(3)),
+              (rot([0, np.deg2rad(-35), 0]), np.array([225.0, 0.0, 0.0])),                    # right of board 1
+              (rot([np.deg2rad(25), 0, 0]), np.array([0.0, 165.0, 0.0])),                     # below it
+              (rot([np.deg2rad(15), np.deg2rad(-20), 0]), np.array([235.0, 170.0, 10.0]))]    # across, tilted both ways
+    rng = np.random.default_rng(5)
+    per_board = [[] for _ in places]
+    for i, (r, t) in enumerate(synth.sample_poses(wide, camera, 18, 11)):
+        R, t = rot(r), np.asarray(t, np.float64).ravel()
+        for b, (Rb, tb) in enumerate(places):
+            p = lens.project(pts, cv2.Rodrigues(R @ Rb)[0].ravel(), R @ tb + t, camera.K, camera.dist, False)
+            ok = (p[:, 0] > 5) & (p[:, 0] < camera.width - 5) & (p[:, 1] > 5) & (p[:, 1] < camera.height - 5)
+            per_board[b].append(Detection(f"view-{i + 1:02d}.png", camera.width, camera.height,
+                                          np.nonzero(ok)[0].astype(np.int32),
+                                          (p[ok] + rng.normal(0, 0.06, (int(ok.sum()), 2))).astype(np.float32)))
+    n = len(per_board[0])
+    std = lambda r: float(r.uncertainty.std[r.uncertainty.names.index("fx")])     # noqa: E731
+    fits = [calibrate(together(per_board[:k]) if k > 1 else per_board[0], board) for k in range(1, 5)]
+    print("views", [len(r.views) for r in fits], "fx", [round(r.fx, 2) for r in fits], "std", [round(std(r), 2) for r in fits])
+    assert [std(r) for r in fits] == sorted((std(r) for r in fits), reverse=True)      # each board more pins it down better
+    four = fits[-1]
+    assert len(four.views) > 3 * n and abs(four.fx - camera.K[0, 0]) < 3 * std(four)
+    assert together(per_board)[3 * n].path.endswith("[board 4]")
+    found = board_places(four, n, 4)
+    assert [p.board for p in found] == [1, 2, 3]
+    for place, (Rb, tb) in zip(found, places[1:]):
+        angle = np.rad2deg(np.linalg.norm(cv2.Rodrigues(Rb)[0]))
+        print("board", place.board + 1, place.images, place.angle_deg, angle, np.linalg.norm(place.translation - tb))
+        assert place.images >= 8 and place.angle_deg == pytest.approx(angle, abs=0.4)
+        assert np.linalg.norm(place.translation - tb) < 1.0
+
+
+def test_two_boards_with_a_fisheye_lens_in_rendered_images():
+    """Both boards are found by their own numbers through a wide lens, and together they pin the lens down better."""
+    from plumbline.core.calibrate import ModelOptions
+    from plumbline.core.detect import detect
+
+    camera = synth.fisheye_camera()
+    first = Target(CHARUCO, 7, 5, 30.0, 22.0, "DICT_5X5_250")
+    wide = Target(CHARUCO, 15, 5, 30.0, 22.0, "DICT_5X5_250")
+    boards = board_targets(first, 2)
+    fold, T = rot([0, np.deg2rad(-20), 0]), np.array([250.0, 0.0, 0.0])       # 40 mm to the right of board 1: nothing is hidden
+    rng = np.random.default_rng(9)
+    per_board = [[], []]
+    for i, (r, t) in enumerate(synth.sample_poses(wide, camera, 12, 7)):
+        R, t = rot(r), np.asarray(t, np.float64).ravel()
+        a = synth.render(boards[0], camera, r, t, None).astype(np.float32)
+        b = synth.render(boards[1], camera, cv2.Rodrigues(R @ fold)[0].ravel(), R @ T + t, None).astype(np.float32)
+        img = np.where(np.abs(b - 120) > 2, b, a)
+        img = np.clip(img + rng.normal(0, 2.0, img.shape), 0, 255).astype(np.uint8)
+        for k in range(2):
+            per_board[k].append(detect(img, boards[k], f"both-{i + 1:02d}.png"))
+    assert min(sum(d.usable for d in dets) for dets in per_board) >= 9
+    options = ModelOptions(fisheye=True)
+    std = lambda r: float(r.uncertainty.std[r.uncertainty.names.index("fx")])     # noqa: E731
+    one, both = calibrate(per_board[0], first, options), calibrate(together(per_board), first, options)
+    print("fisheye fx", one.fx, "±", std(one), "both", both.fx, "±", std(both), "rms", both.rms_point)
+    assert both.options.fisheye and both.rms_point < 0.15 and std(both) < std(one)
+    assert abs(both.fx - camera.K[0, 0]) < max(3 * std(both), 1.5)
+    assert both.far is None or not both.far.matters
+    (place,) = board_places(both, 12, 2)
+    assert place.images >= 9 and place.angle_deg == pytest.approx(20.0, abs=0.4) and np.linalg.norm(place.translation - T) < 1.0

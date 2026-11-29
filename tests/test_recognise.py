@@ -159,3 +159,44 @@ def test_the_window_finds_the_board_when_detection_finds_nothing(tmp_path):
     bench.add_images([blank])
     settle(bench)
     assert "Could not tell which board" in bench.status.text() and bench.tabs.currentIndex() == 0
+
+
+def test_the_board_is_found_in_another_cameras_images_when_camera_1_does_not_show_it(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings, QStandardPaths
+
+    from plumbline.app import MainWindow, create_app
+
+    QStandardPaths.setTestModeEnabled(True)
+    app = create_app([])
+    QSettings().clear()
+    truth = find_board("CT-APR-P-200X150-T36").target
+    files, rng = [], np.random.default_rng(3)
+    for i, shot in enumerate(images(truth, 6, 5)):
+        empty = np.clip(120 + rng.normal(0, 2.0, shot.shape), 0, 255).astype(np.uint8)      # camera 1 looks past the board
+        for cam, picture in ((1, empty), (2, shot)):
+            files.append(str(tmp_path / f"cam{cam}-{i + 1:02d}.png"))
+            cv2.imwrite(files[-1], picture)
+
+    def settle(bench):
+        end, quiet = time.time() + 240, 0
+        while time.time() < end and quiet <= 40:
+            app.processEvents()
+            time.sleep(0.02)
+            quiet = 0 if bench._busy() else quiet + 1
+
+    said = []
+    monkeypatch.setattr("plumbline.ui.workbench.QMessageBox.warning", lambda *a: said.append(a[-1]))
+    win = MainWindow()
+    win.show()
+    win.new_project()
+    bench = win.bench
+    bench.add_images(files)
+    settle(bench)
+    # The board is set; that camera 1 has nothing to calibrate from is said as for any set without usable images.
+    assert len(said) == 1 and said[0].startswith("Only 0 usable images")
+    assert bench.project.camera_count == 2 and bench.project.target == truth
+    assert "Seen in camera 2's images." in bench.found_note.text()
+    assert sum(d.usable for d in bench.project.detections_of(1)) >= 5 and not any(d.usable for d in bench.project.detections)
+    win.close()

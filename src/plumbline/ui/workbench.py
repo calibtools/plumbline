@@ -1280,26 +1280,35 @@ class Workbench(QWidget):
         self._start(job, done, "Detecting the target")
 
     def find_board_in_images(self, asked: bool = True) -> None:
-        """Look at a few images of camera 1, work out which board they show, set it and detect again.
+        """Look at a few images, work out which board they show, set it and detect again.
+
+        Camera 1's images first; when they do not tell (it may not see the board, or see it too small), the
+        next camera's, and so on.
 
         asked: the button was pressed. Otherwise this follows a detection that found nothing, once for a set of images.
         """
-        paths = list(self.project.paths_of(0))
-        if not paths:
+        per_camera = [list(self.project.paths_of(cam)) for cam in range(self.project.camera_count)]
+        per_camera = [(cam, paths) for cam, paths in enumerate(per_camera) if paths]
+        if not per_camera:
             if asked:
                 self._say("Add images first: the board is worked out from them.")
             return
         if self._busy():
             return
         self._looked = True
-        step = max(1, len(paths) // LOOK_AT)
-        some = paths[::step][:LOOK_AT]
         current = self.project.target
 
         def job(_progress):
-            return recognise([read_gray(q) for q in some], current)
+            for cam, paths in per_camera:
+                some = paths[::max(1, len(paths) // LOOK_AT)][:LOOK_AT]
+                found = recognise([read_gray(q) for q in some], current)
+                if found is not None:
+                    return found, cam
+            return None, 0
 
-        def done(found):
+        def done(result):
+            found, cam = result
+            where = f" Seen in camera {cam + 1}'s images." if cam else ""
             if found is None:
                 self.tabs.setCurrentIndex(0)
                 self._say("Could not tell which board these images show. Set it here: kind, counts and marker family.")
@@ -1325,7 +1334,7 @@ class Workbench(QWidget):
                 self.tabs.setCurrentIndex(0)
                 self._say("Found " + found.sentence() + " These settings need a look before detection can run.")
                 return
-            self._found_said = "Board set from the images: " + found.sentence()
+            self._found_said = "Board set from the images: " + found.sentence() + where
             self._say("Board from the images: " + found.short())
             self._found_for = self.project.target
             self.found_note.setText(self._found_said)
