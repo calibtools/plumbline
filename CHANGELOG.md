@@ -5,12 +5,16 @@ first stable release. Builds before a release are numbered betas: `0.1.0 beta 1`
 
 ## 0.1.0 (in beta)
 
-First public version. Current build: 0.1.0 beta 2.
+First public version. Current build: 0.1.0 beta 3.
+
+New in beta 3
+- Several boards per image now work with two or more cameras as well. Each board in each set of images counts for the fit; the window shows one row per pair or set, with every board of an image together. Solving the boards as one fixed object stays for one camera.
+- Every build is now checked by letting the installed app calibrate a set of rendered images on Windows, macOS and Linux.
 
 New in beta 2
 - The board is worked out from the images. When detection finds nothing with the target as set, Plumbline looks at a few images, sets the pattern it sees (kind, counts, marker family, first ID) and carries on. "Find the board in the images" on the Target tab does the same on request. An image cannot tell how large the board is: the millimetres come from the Calib.Tools board with that pattern, or stay as set and are flagged for a look.
 
-Everything below was in beta 1.
+Everything below was in beta 1, several boards with one camera only.
 
 One camera
 - Targets: ChArUco, checkerboard, circle grid, asymmetric circle grid, AprilGrid (Kalibr layout), ArUco grid; Calib.Tools boards by part number
