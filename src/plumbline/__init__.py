@@ -4,7 +4,7 @@ import re
 # The one place the version is set. `pyproject.toml` carries the same string (a test keeps them together).
 # Written the way Python packaging wants it: 0.1.0b1 is the first beta of 0.1.0, 0.1.0rc1 a release
 # candidate, 0.1.0 the release itself.
-__version__ = "0.1.0b1"
+__version__ = "0.1.0b2"
 
 _STAGES = {"a": "alpha", "b": "beta", "rc": "rc", ".dev": "dev"}
 
