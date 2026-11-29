@@ -76,15 +76,26 @@ class Project:
     # Two cameras: pairs of images kept out of the calibration, to check its result with. Two lists, one per camera.
     check_detections: list[list[Detection]] = field(default_factory=list)
 
-    # One camera: boards of the same kind in every image, numbered on from the first (see core.boards).
+    # Boards of the same kind in every image, numbered on from the first (see core.boards).
     board_count: int = 1
     board_detections: list[list[Detection]] = field(default_factory=list)   # boards 2, 3, ...: one list per board
     boards_fixed: bool = False      # the boards are fixed to each other and are solved as one object (see core.rigid)
 
     def per_board(self) -> list[list[Detection]]:
         """Every board's detections, board 1 first; boards not yet looked for are left out."""
-        full = [d for d in self.board_detections[:self.board_count - 1] if len(d) == len(self.detections)]
-        return [self.detections] + (full if len(full) == self.board_count - 1 else [])
+        return self.per_board_of(0)
+
+    def per_board_of(self, camera: int) -> list[list[Detection]]:
+        """One camera's detections of every board, board 1 first.
+
+        The further boards are kept as one list per board that runs through all cameras' images, camera 1's
+        first. Boards not yet looked for in every image are left out.
+        """
+        own = self.detections_of(camera)
+        sizes = [len(self.detections_of(c)) for c in range(self.camera_count)]
+        start = sum(sizes[:camera])
+        full = [d[start:start + len(own)] for d in self.board_detections[:self.board_count - 1] if len(d) == sum(sizes)]
+        return [own] + (full if len(full) == self.board_count - 1 else [])
 
     def drop_check(self) -> None:
         self.check_detections = []

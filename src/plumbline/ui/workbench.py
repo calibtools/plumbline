@@ -28,7 +28,8 @@ from ..core.export_code import write_example, write_maps, write_rig_example
 from ..core.points import trusted_suspects
 from ..core.export_xlsx import write_xlsx
 from ..core.findings import CHECK, NOTE, PASS, error_outside_fit, findings, group_findings, rig_findings
-from ..core.boards import MOST_BOARDS, NUMBERED, board_places, board_targets, excluded_views, image_fit, together
+from ..core.boards import (MOST_BOARDS, NUMBERED, board_places, board_targets, excluded_views, image_fit,
+                           left_per_image, per_image, together)
 from ..core.recognise import LOOK_AT, recognise
 from ..core.rigid import calibrate_fixed
 from ..core.check import CheckResult, check_pairs, check_sets
@@ -915,7 +916,6 @@ class Workbench(QWidget):
             wdg.setVisible(tags)
         for wdg in (self.boards, self.boards_label):
             wdg.setVisible(tags)
-        self.boards.setEnabled(not self.project.second_camera)
         self.boards_fixed.setVisible(tags and self.boards.value() > 1 and not self.project.second_camera)
         for wdg in (self.marker, self.marker_label):
             wdg.setVisible(tags or circles)
@@ -955,8 +955,8 @@ class Workbench(QWidget):
                        f"{target.first_marker_id + target.marker_count - 1}." if target.kind == CHARUCO else ".")
                 )
             self.table.setHorizontalHeaderLabels(["File", target.point_word.capitalize(), "Error, px"])
-        count = self.boards.value() if target is not None and target.kind in NUMBERED and not self.project.second_camera else 1
-        self.boards_fixed.setVisible(count > 1)
+        count = self.boards.value() if target is not None and target.kind in NUMBERED else 1
+        self.boards_fixed.setVisible(count > 1 and not self.project.second_camera)
         if target is not None and count > 1:
             try:
                 last = board_targets(target, count)[-1]
@@ -1096,10 +1096,6 @@ class Workbench(QWidget):
         if p.camera_count >= MOST_CAMERAS:
             self._say(f"A project holds up to {MOST_CAMERAS} cameras.")
             return
-        if self._boards() > 1:
-            self._say("Several boards per image work with one camera for now. Set Boards per image to 1 on the "
-                      "Target tab to add a camera.")
-            return
         self._cam = self._other = p.add_camera()
         p.drop_check()
         self.result = None
@@ -1192,18 +1188,38 @@ class Workbench(QWidget):
             self.run_detection()
 
     def _boards(self) -> int:
-        """Boards looked for in every image: more than one only with one camera and numbered markers."""
+        """Boards looked for in every image: more than one only with numbered markers."""
         p = self.project
-        return p.board_count if (not p.second_camera and p.target is not None and p.target.kind in NUMBERED) else 1
+        return p.board_count if (p.target is not None and p.target.kind in NUMBERED) else 1
 
-    def _per_board(self) -> list[list[Detection]]:
-        per = self.project.per_board()
-        return per if len(per) == self._boards() else [self.project.detections]
+    def _per_board(self, cam: int = 0) -> list[list[Detection]]:
+        per = self.project.per_board_of(cam)
+        return per if len(per) == self._boards() else [self.project.detections_of(cam)]
 
-    def _flat(self) -> list[Detection]:
-        """One camera's detections as `calibrate` and the exports take them: every board in every image a view."""
-        per = self._per_board()
-        return together(per) if len(per) > 1 else self.project.detections
+    def _flat(self, cam: int = 0) -> list[Detection]:
+        """One camera's detections as the fits and the exports take them: every board in every image a view."""
+        per = self._per_board(cam)
+        return together(per) if len(per) > 1 else self.project.detections_of(cam)
+
+    def _boards_found(self) -> int:
+        """Boards the detections at hand cover in every camera: 1 until all of them have been looked for."""
+        return min(len(self._per_board(cam)) for cam in range(self.project.camera_count))
+
+    def _shown_rig(self):
+        """The result for several cameras as the window counts it: one pair or set per image.
+
+        With several boards the fit takes every board of every image as a set of its own; `self.rig` and
+        `self.group` stay that way for the files. Here the boards of an image are put together again.
+        """
+        count = self.project.camera_count
+        rig = self.rig if count == 2 else self.group if count >= 3 else None
+        boards = self._boards_found()
+        if rig is None or boards < 2:
+            return rig
+        images = len(self.project.detections)
+        if count == 2:
+            return replace(rig, pairs=per_image(rig.pairs, images), unpaired=left_per_image(rig.unpaired, images, boards))
+        return replace(rig, sets=per_image(rig.sets, images), unused=left_per_image(rig.unused, images, boards))
 
     def _sync_own_model(self) -> None:
         """Cameras added by the file names take camera 1's lens settings unless every camera has its own."""
@@ -1331,6 +1347,7 @@ class Workbench(QWidget):
         count = self.project.camera_count
         if count >= 3:
             every = [self.project.detections_of(cam) for cam in range(count)]
+            boards, images = self._boards_found(), len(dets)
             if len({len(d) for d in every}) != 1:
                 self.result = None
                 self._say("The cameras have " + ", ".join(str(len(d)) for d in every) + " images. Every set needs "
@@ -1344,12 +1361,18 @@ class Workbench(QWidget):
                 self._result = group.cameras[self._cam]
                 self.project.last_rms_point = group.rms_point
                 self.tabs.setCurrentIndex(2)
-                self._say(f"Calibrated {count} cameras from {len(group.sets)} sets, RMS {group.rms_point:.3f} px."
-                          + self._left_out)
+                also = f" ({boards} boards per image)" if boards > 1 else ""
+                self._say(f"Calibrated {count} cameras from {len(self._together())} sets{also}, "
+                          f"RMS {group.rms_point:.3f} px." + self._left_out)
                 self._left_out = ""
                 self._refresh()
 
             each = [self.project.options_of(cam) for cam in range(count)]
+            if boards > 1:
+                # Every board in every set of images is a set of its own, with a position of its own.
+                every = [self._flat(cam) for cam in range(count)]
+                each = [replace(o, release_board=False) for o in each]
+                excluded = excluded_views(excluded, images, boards)
             self._start(lambda _p: calibrate_group(every, target, each, excluded), done_group, "Calibrating")
             return
         if self.project.second_camera:
@@ -1367,12 +1390,18 @@ class Workbench(QWidget):
                 self._result = rig.second if self._cam else rig.first
                 self.project.last_rms_point = rig.rms_point
                 self.tabs.setCurrentIndex(2)
-                self._say(f"Calibrated 2 cameras from {len(rig.pairs)} pairs, RMS {rig.rms_point:.3f} px."
+                also = f" ({boards} boards per image)" if boards > 1 else ""
+                self._say(f"Calibrated 2 cameras from {len(self._together())} pairs{also}, RMS {rig.rms_point:.3f} px."
                           + self._left_out)
                 self._left_out = ""
                 self._refresh()
 
             second = self.project.options_of(1)
+            boards, images = self._boards_found(), len(dets)
+            if boards > 1:
+                dets, dets2 = self._flat(0), self._flat(1)
+                options, second = replace(options, release_board=False), replace(second, release_board=False)
+                excluded = excluded_views(excluded, images, boards)
             self._start(lambda _p: calibrate_pair(dets, dets2, target, options, second, excluded), done_rig,
                         "Calibrating")
             return
@@ -1436,7 +1465,7 @@ class Workbench(QWidget):
         revision = self.project.revision_for(signature)
         written = []
         if rig is not None:
-            for cam, result, dets in ((1, rig.first, self.project.detections), (2, rig.second, self.project.second_detections)):
+            for cam, result, dets in ((1, rig.first, self._flat(0)), (2, rig.second, self._flat(1))):
                 written += self._write_camera(result, dets, base, export_files(name, revision, cam), formats,
                                               f"{name} · camera {cam}", revision, f"{safe_name(name)}_cam{cam}",
                                               f"Camera {cam} of 2")
@@ -1453,14 +1482,14 @@ class Workbench(QWidget):
                     write_rig_example(base / both["rig_example"], both["rig_maps"], lined_up.vertical)
                     written.append(both["rig_example"])
             if "report" in formats:
-                write_rig_report(rig, self.project.detections, self.project.second_detections,
+                write_rig_report(rig, self._flat(0), self._flat(1),
                                  base / both["rig_report"], name, revision,
                                  tuple(export_files(name, revision, cam)["report"] for cam in (1, 2)), self.check)
                 written.append(both["rig_report"])
         elif group is not None:
             count = len(group.cameras)
             for cam, result in enumerate(group.cameras, 1):
-                written += self._write_camera(result, self.project.detections_of(cam - 1), base,
+                written += self._write_camera(result, self._flat(cam - 1), base,
                                               export_files(name, revision, cam), formats, f"{name} · camera {cam}",
                                               revision, f"{safe_name(name)}_cam{cam}", f"Camera {cam} of {count}")
             both = rig_files(name, revision)
@@ -1471,7 +1500,7 @@ class Workbench(QWidget):
             export.write_group_yaml(group, base / both["rig_yaml"])
             written += [both["rig_json"], both["rig_yaml"]]
             if "report" in formats:
-                write_group_report(group, [self.project.detections_of(cam) for cam in range(count)],
+                write_group_report(group, [self._flat(cam) for cam in range(count)],
                                    base / both["rig_report"], name, revision,
                                    [export_files(name, revision, cam)["report"] for cam in range(1, count + 1)],
                                    self.check)
@@ -1689,11 +1718,11 @@ class Workbench(QWidget):
         if 0 <= index < self.table.rowCount():
             self.table.selectRow(index)
 
-    def _image_det(self, index: int) -> Detection | None:
-        """One camera, several boards: the image's detection with every board's points, usable boards only."""
-        per = self._per_board()
+    def _image_det(self, index: int, cam: int = 0) -> Detection | None:
+        """Several boards: the image's detection with every board's points, usable boards only."""
+        per = self._per_board(cam)
         if len(per) < 2:
-            dets = self.project.detections
+            dets = self.project.detections_of(cam)
             return dets[index] if 0 <= index < len(dets) else None
         mine = [dets[index] for dets in per if 0 <= index < len(dets)]
         if not mine:
@@ -1714,12 +1743,9 @@ class Workbench(QWidget):
 
     def _row_usable(self, index: int) -> bool:
         """A row can be excluded or restored if at least one of its images shows the target."""
-        if self._boards() > 1:
-            det = self._image_det(index)
-            return det is not None and det.usable
         for cam in range(self.project.camera_count):
-            dets = self.project.detections_of(cam)
-            if 0 <= index < len(dets) and dets[index].usable:
+            det = self._image_det(index, cam)
+            if det is not None and det.usable:
                 return True
         return False
 
@@ -1744,9 +1770,10 @@ class Workbench(QWidget):
 
     def _together(self) -> list:
         """One entry per pair or set that takes part, whichever result there is."""
-        if self.group is not None:
-            return self.group.sets
-        return self.rig.pairs if self.rig is not None else []
+        rig = self._shown_rig()
+        if rig is None:
+            return []
+        return rig.sets if self.project.camera_count >= 3 else rig.pairs
 
     def _show_one(self, view: ImageView, cam: int, row: int, r: CalibrationResult | None) -> None:
         """Put one camera's image of the selected row into a view."""
@@ -1763,8 +1790,10 @@ class Workbench(QWidget):
             return
         det = dets[row] if row < len(dets) else None
         fit = next((v for v in r.views if v.index == row), None) if r is not None else None
-        if not two and self._boards() > 1:
-            det, fit = self._image_det(row), self._view_for(row)
+        per = self._per_board(cam)
+        if len(per) > 1:           # every board of this image together
+            det = self._image_det(row, cam)
+            fit = image_fit(r, per, row) if r is not None else None
         name = Path(paths[row]).name
         word = self.project.target.point_word if self.project.target else "corners"
         if two:
@@ -1909,7 +1938,9 @@ class Workbench(QWidget):
             self.images_count.setText(f"{n} loaded" if n else "")
 
         # Coverage from the images that take part, of the camera on show.
-        shown = p.detections_of(self._cam if two else 0) if (two or boards < 2) else dets
+        shown = dets
+        if two:      # the camera on show; with several boards every board of an image together
+            shown = [self._image_det(i, self._cam) for i in range(len(p.detections_of(self._cam)))]
         active = [d for i, d in enumerate(shown) if d.usable and i not in p.excluded]
         if active:
             grid, share = coverage_grid(active, active[0].width, active[0].height)
@@ -1925,10 +1956,10 @@ class Workbench(QWidget):
         # Header steps.
         t = p.target
         if two:
-            dets = [d for cam in range(count) for d in p.detections_of(cam)]
+            dets = [self._image_det(i, cam) for cam in range(count) for i in range(len(p.detections_of(cam)))]
             n_images = sum(len(p.paths_of(cam)) for cam in range(count))
         good = sum(d.usable for d in dets)
-        rig = self.rig if count == 2 else self.group if count >= 3 else None
+        rig = self._shown_rig()
         if two:
             states = [
                 ("done" if t else "next", t.short_label if t else "Check the settings"),
@@ -1945,9 +1976,12 @@ class Workbench(QWidget):
         self._fill_rig()
         self._fill_check()
         self._fill_boards()
+        # Solving the boards as one object is for one camera so far.
+        self.boards_fixed.setVisible(self._boards() > 1 and not two)
         self.opt_board.setEnabled(self._boards() < 2)
         self.opt_board.setToolTip("" if self._boards() < 2 else "Not with several boards per image: each board has "
                                   "a position of its own, so one shape for all of them cannot be estimated.")
+        several = f", {self._boards_found()} boards per image" if two and self._boards_found() > 1 else ""
 
         # Result tab.
         if r is None:
@@ -1994,15 +2028,15 @@ class Workbench(QWidget):
             self.rms_note.setText("All cameras together, per point. Alone: " + ", ".join(alone[:-1]) + f" and {alone[-1]} px.")
             points = sum(q.points for q in rig.sets)
             left_out = f" · {len(rig.unused)} not used" if rig.unused else ""
-            self.used_note.setText(f"{len(rig.sets)} of {n} sets, {points:,} {r.target.point_word} seen by two or more "
-                                   f"cameras{left_out}")
+            self.used_note.setText(f"{len(rig.sets)} of {n} sets{several}, {points:,} {r.target.point_word} seen by "
+                                   f"two or more cameras{left_out}")
         elif two and rig is not None:
             self.rms_big.setText(f"{rig.rms_point:.3f} px")
             self.rms_note.setText(f"Both cameras together, per point. Camera 1 alone {rig.first.rms_point:.3f} px, "
                                   f"camera 2 alone {rig.second.rms_point:.3f} px.")
             points = sum(q.points for q in rig.pairs)
             left_out = f" · {len(rig.unpaired)} not used" if rig.unpaired else ""
-            self.used_note.setText(f"{len(rig.pairs)} of {n} pairs, {points:,} {r.target.point_word} in both "
+            self.used_note.setText(f"{len(rig.pairs)} of {n} pairs{several}, {points:,} {r.target.point_word} in both "
                                    f"cameras' images{left_out}")
 
     @staticmethod
@@ -2097,15 +2131,15 @@ class Workbench(QWidget):
             counts, missing = [], False
             good = checked = 0
             for cam in range(count):
-                paths, dets = p.paths_of(cam), p.detections_of(cam)
+                paths, det = p.paths_of(cam), self._image_det(i, cam)
                 if i >= len(paths):
                     text, lacking = "–", True
-                elif i >= len(dets):
+                elif det is None:
                     text, lacking = "", False
                 else:
-                    text, lacking = str(dets[i].count), not dets[i].usable
+                    text, lacking = str(det.count), not det.usable
                     checked += 1
-                    good += dets[i].usable
+                    good += det.usable
                 if cam in shown:
                     counts.append(text)
                 missing = missing or lacking
@@ -2136,8 +2170,9 @@ class Workbench(QWidget):
 
     def _fill_boards(self) -> None:
         """One camera, several boards: a line per further board with its angle and distance from board 1."""
-        per, r = self._per_board(), self.result
-        on = len(per) > 1 and not self.project.second_camera
+        two = self.project.second_camera
+        per, r = self._per_board(self._cam if two else 0), self.result      # with several cameras: as the one on show sees them
+        on = len(per) > 1
         self.boards_part.setVisible(on)
         if not on:
             return
@@ -2167,7 +2202,7 @@ class Workbench(QWidget):
         if moving:
             note = ("The images disagree about how the boards sit to each other: they moved between images, or a "
                     "pose is poor. The camera result does not rely on them being fixed. " + note.split(". ", 2)[1] + ".")
-        elif fixed is None and r is not None:
+        elif fixed is None and r is not None and not two:
             note += " If they are fixed, tick \"Boards are fixed to each other\" on the Target tab: that pins the camera down better."
         if fixed is not None:
             note = ("The boards are solved as one object. ± is the uncertainty of each board's place on it." if not fixed.loose else

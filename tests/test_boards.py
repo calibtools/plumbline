@@ -133,13 +133,11 @@ def test_two_boards_in_the_window(tmp_path):
     fit = bench._view_for(0)
     assert fit.corner_count == sum(one[0].count for one in bench._per_board() if one[0].usable)
 
-    # An image left out is left out with both boards; a camera cannot be added alongside.
+    # An image left out is left out with both boards.
     bench._toggle(0)
     settle(bench)
     n = len(bench.project.detections)
     assert {0, n}.isdisjoint(v.index for v in bench.result.views) and bench.table.item(0, 2).text() == "out"
-    bench._add_camera()
-    assert bench.project.camera_count == 1 and "one camera for now" in bench.status.text()
 
     # Saved and opened again with both boards.
     out = tmp_path / "out"
@@ -322,3 +320,131 @@ def test_several_boards_with_several_cameras(camera):
     # Two cameras the same way.
     pair = calibrate_pair(together(per_camera[0]), together(per_camera[1]), board)
     assert np.linalg.norm(pair.translation - PLACES[1][1]) < 3.0
+
+
+def test_pairs_and_sets_are_counted_per_image_again():
+    from plumbline.core.boards import left_per_image, per_image
+    from plumbline.core.group import SetResult
+    from plumbline.core.rig import PairResult
+
+    # Four images, two boards: board 2 of image i is entry 4 + i.
+    pairs = [PairResult(0, 0.10, 60), PairResult(4, 0.30, 20), PairResult(2, 0.20, 50), PairResult(7, 0.05, 40)]
+    out = per_image(pairs, 4)
+    assert [(q.index, q.points) for q in out] == [(0, 80), (2, 50), (3, 40)]
+    assert out[0].rms_point == pytest.approx(np.sqrt((0.01 * 60 + 0.09 * 20) / 80)) and isinstance(out[0], PairResult)
+    sets = per_image([SetResult(1, (0, 1), 0.1, 30), SetResult(5, (1, 2), 0.1, 30)], 4)
+    assert len(sets) == 1 and sets[0].index == 1 and sets[0].cameras == (0, 1, 2) and sets[0].points == 60
+    # An image takes no part only when none of its boards does.
+    assert left_per_image([1, 5, 6, 3], 4, 2) == [1]
+
+
+def test_two_boards_with_two_cameras_in_the_window(tmp_path):
+    """Several boards with several cameras: one row per pair, every board of an image together."""
+    pytest.importorskip("PySide6")
+    import json
+    import os
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings, QStandardPaths
+
+    from plumbline.app import MainWindow, create_app
+    from plumbline.core.project import Project
+    from test_group import PLACES
+
+    QStandardPaths.setTestModeEnabled(True)
+    app = create_app([])
+    QSettings().clear()
+    camera = synth.default_camera()
+    first = Target(CHARUCO, 7, 5, 30.0, 22.0, "DICT_5X5_250")
+    second = Target(CHARUCO, 7, 5, 30.0, 22.0, "DICT_5X5_250", first_marker_id=first.marker_count)
+    wide = Target(CHARUCO, 14, 5, 30.0, 22.0, "DICT_5X5_250")
+    rng = np.random.default_rng(7)
+    files = []
+    for i, (r, t) in enumerate(synth.sample_poses(wide, camera, 8, 7)):
+        R1, t1 = rot(r), np.asarray(t, np.float64).ravel()
+        for c, (Rc, Tc) in enumerate(PLACES[:2]):
+            R, t = Rc @ R1, Rc @ t1 + Tc
+            a = synth.render(first, camera, cv2.Rodrigues(R)[0].ravel(), t, None).astype(np.float32)
+            b = synth.render(second, camera, cv2.Rodrigues(R @ R_12)[0].ravel(), R @ T_12 + t, None).astype(np.float32)
+            img = np.where(np.abs(b - 120) > 2, b, a)
+            files.append(str(tmp_path / f"cam{c + 1}-{i:02d}.png"))
+            cv2.imwrite(files[-1], np.clip(img + rng.normal(0, 2.0, img.shape), 0, 255).astype(np.uint8))
+
+    def settle(bench):
+        end, quiet = time.time() + 240, 0
+        while time.time() < end and quiet <= 40:
+            app.processEvents()
+            time.sleep(0.02)
+            quiet = 0 if bench._busy() else quiet + 1
+
+    win = MainWindow()
+    win.show()
+    win.new_project()
+    bench = win.bench
+    bench._fill_fields(first)
+    bench._target_changed()
+    bench.boards.setValue(2)
+    bench.add_images(files)
+    assert bench.project.camera_count == 2 and bench.project.board_count == 2 and bench.boards.isEnabled()
+    settle(bench)
+    rig, n = bench.rig, 8
+    assert rig is not None and len(bench.project.per_board_of(1)) == 2
+    assert len(rig.pairs) > n                                   # for the fit, each board of each pair is a pair
+    shown = bench._together()
+    assert len(shown) == n and [q.index for q in shown] == list(range(n))
+    assert sum(q.points for q in shown) == sum(q.points for q in rig.pairs)
+    assert bench.status.text().startswith(f"Calibrated 2 cameras from {n} pairs (2 boards per image)")
+    assert bench.table.rowCount() == n and float(bench.table.item(0, bench.table.columnCount() - 1).text()) < 0.5
+    assert f"{n} of {n} pairs, 2 boards per image" in bench.used_note.text()
+    assert bench.boards_fixed.isHidden() and not bench.boards_part.isHidden()
+    angle = bench.boards_grid.itemAtPosition(1, 1).widget().text()
+    assert float(angle.split(" ")[0]) == pytest.approx(50.0, abs=0.5)
+    R, T = PLACES[1]
+    # Eight pairs do not pin the distance along the view down well: judged by the spread the result states.
+    def off(g):
+        return (float(np.linalg.norm(g.translation - T)), float(np.rad2deg(np.linalg.norm(cv2.Rodrigues(g.rotation @ R.T)[0]))))
+
+    shift, turn = off(rig)
+    print("two boards", round(shift, 2), round(turn, 3), np.round(rig.std[3:], 2), round(rig.apart_std_mm, 2),
+          "rms", round(rig.rms_point, 3), "pairs", len(rig.pairs), "points", sum(q.points for q in rig.pairs),
+          "worst", round(max(q.rms_point for q in rig.pairs), 3))
+    assert shift < min(2.5 * np.linalg.norm(rig.std[3:]), 6.0) and turn < min(2.5 * np.rad2deg(np.linalg.norm(rig.std[:3])), 0.6)
+    # The image on show carries the points of both boards, and so does its row.
+    det = bench._image_det(0, 1)
+    assert det.count == sum(one[0].count for one in bench._per_board(1) if one[0].usable)
+    assert bench.table.item(0, 2).text() == str(det.count)
+
+    # One board alone gives the same place.
+    bench.boards.setValue(1)
+    bench.run_detection()
+    settle(bench)
+    shift, turn = off(bench.rig)
+    print("one board", round(shift, 2), round(turn, 3), np.round(bench.rig.std[3:], 2), round(bench.rig.apart_std_mm, 2),
+          "rms", round(bench.rig.rms_point, 3), "pairs", len(bench.rig.pairs), "points", sum(q.points for q in bench.rig.pairs))
+    # Fewer pairs: board 1 alone is not in both cameras' images every time.
+    assert len(bench.rig.pairs) < n and shift < min(2.5 * np.linalg.norm(bench.rig.std[3:]), 12.0)
+    assert "boards per image" not in bench.status.text() and bench.boards_part.isHidden()
+    bench.boards.setValue(2)
+    bench.run_detection()
+    settle(bench)
+
+    # A pair left out is left out with both boards, in both cameras.
+    bench._toggle(0)
+    settle(bench)
+    assert {0, n}.isdisjoint(q.index for q in bench.rig.pairs) and len(bench._together()) == n - 1
+    assert bench.table.item(0, bench.table.columnCount() - 1).text() == "out"
+    assert f"{n - 1} of {n} pairs" in bench.used_note.text() and "1 not used" in bench.used_note.text()
+
+    # Files: one set per camera with every board's views, and the place of camera 2.
+    out = tmp_path / "out"
+    out.mkdir()
+    bench.export_to(str(out), formats={"json", "report"})
+    name = bench.project.name
+    written = sorted(p.name for p in out.iterdir())
+    assert any("cam1" in f for f in written) and any("cameras" in f and f.endswith(".json") for f in written)
+    both = json.loads(next(out.glob("*cameras*.json")).read_text())
+    assert both
+    again = Project.load(str(next(out.glob("*.plumbline*"))))
+    assert again.board_count == 2 and again.camera_count == 2 and len(again.per_board_of(1)) == 2
+    win.close()

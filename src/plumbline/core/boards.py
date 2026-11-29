@@ -44,6 +44,32 @@ def excluded_views(excluded: set[int], images: int, count: int) -> set[int]:
     return {b * images + i for i in excluded for b in range(count)}
 
 
+def per_image(entries: list, images: int) -> list:
+    """Pairs or sets of several cameras, one per image again.
+
+    With several boards every board in every set of images is a set of its own for the fit (`together`), so
+    board b of image i comes back under b * images + i. This puts the boards of an image together: the points
+    add up and the error is that of all of them. Entries keep their class (`PairResult`, `SetResult`).
+    """
+    by_image: dict[int, list] = {}
+    for q in entries:
+        by_image.setdefault(q.index % images, []).append(q)
+    out = []
+    for i in sorted(by_image):
+        mine = by_image[i]
+        points = sum(q.points for q in mine)
+        rms = float(np.sqrt(sum(q.rms_point**2 * q.points for q in mine) / max(points, 1)))
+        more = {"cameras": tuple(sorted({c for q in mine for c in q.cameras}))} if hasattr(mine[0], "cameras") else {}
+        out.append(replace(mine[0], index=i, rms_point=rms, points=points, **more))
+    return out
+
+
+def left_per_image(left: list[int], images: int, count: int) -> list[int]:
+    """Images that take no part with any of their boards, from the flat list of what was left out."""
+    gone = set(left)
+    return [i for i in range(images) if all(b * images + i in gone for b in range(count))]
+
+
 @dataclass
 class ImageFit:
     """What the boards of one image add up to, for a table row, a bar and the drawing over the image."""
