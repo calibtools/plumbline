@@ -2,7 +2,7 @@
 
 Camera calibration software by [Calib.Tools](https://calib.tools). Desktop app for Windows, Linux and macOS. MIT license.
 
-**Status: in development. Installers are built for every change but are not signed or published yet.**
+**Status: public beta.** Installers for Windows, macOS and Linux are at [calib.tools/plumbline](https://calib.tools/plumbline/) and under [Releases](https://github.com/calibtools/plumbline/releases). They are not signed yet, so Windows and macOS ask before the first start; the release notes say how to open them. What each build adds is in [CHANGELOG.md](CHANGELOG.md).
 
 ## What works now
 
