@@ -5,7 +5,12 @@ first stable release. Builds before a release are numbered betas: `0.1.0 beta 1`
 
 ## 0.1.0 (in beta)
 
-First public version. Current build: 0.1.0 beta 1.
+First public version. Current build: 0.1.0 beta 2.
+
+New in beta 2
+- The board is worked out from the images. When detection finds nothing with the target as set, Plumbline looks at a few images, sets the pattern it sees (kind, counts, marker family, first ID) and carries on. "Find the board in the images" on the Target tab does the same on request. An image cannot tell how large the board is: the millimetres come from the Calib.Tools board with that pattern, or stay as set and are flagged for a look.
+
+Everything below was in beta 1.
 
 One camera
 - Targets: ChArUco, checkerboard, circle grid, asymmetric circle grid, AprilGrid (Kalibr layout), ArUco grid; Calib.Tools boards by part number

@@ -29,6 +29,7 @@ from ..core.points import trusted_suspects
 from ..core.export_xlsx import write_xlsx
 from ..core.findings import CHECK, NOTE, PASS, error_outside_fit, findings, group_findings, rig_findings
 from ..core.boards import MOST_BOARDS, NUMBERED, board_places, board_targets, excluded_views, image_fit, together
+from ..core.recognise import LOOK_AT, recognise
 from ..core.rigid import calibrate_fixed
 from ..core.check import CheckResult, check_pairs, check_sets
 from ..core.group import GroupResult, calibrate_group
@@ -115,6 +116,9 @@ class Workbench(QWidget):
         self._result: CalibrationResult | None = None
         self._cam = 0                           # the camera whose images are added to and whose result is shown
         self._left_out = ""                     # said once, after the calibration that follows adding images
+        self._found_said = ""                   # which board was set from the images; said with the detection that follows
+        self._looked = False                    # the images of this set were looked at once to work out the board
+        self._found_for = None                  # the target the images gave, while it is still the one set
         self._worker: Worker | None = None
         self._current = -1
 
@@ -448,6 +452,16 @@ class Workbench(QWidget):
         v.addWidget(self.preset)
         self.preset_link = LinkLabel("", T.SITE)
         v.addWidget(self.preset_link)
+        self.find_btn = button("Find the board in the images")
+        self.find_btn.setToolTip(
+            "Looks at a few of the images and sets the pattern: its kind, its counts and its marker family. "
+            "This also happens by itself when detection finds nothing. An image cannot tell how large the board is: "
+            "the millimetres are taken from a Calib.Tools board with the same pattern, otherwise they stay as they are.")
+        self.find_btn.clicked.connect(lambda: self.find_board_in_images())
+        v.addWidget(self.find_btn)
+        self.found_note = label("", "small", wrap=True)     # which board was set from the images; stays until the settings change
+        self.found_note.hide()
+        v.addWidget(self.found_note)
         v.addWidget(rule())
         form = QFormLayout()
         form.setHorizontalSpacing(12)
@@ -487,6 +501,7 @@ class Workbench(QWidget):
         self.dictionary = QComboBox()
         self.dictionary.addItems(DICTIONARIES)
         self.dictionary.setCurrentText("DICT_5X5_250")
+        self.dictionary.setStyleSheet("QComboBox { font-size: 11px; padding-left: 6px; }")   # the longest name has to fit: DICT_APRILTAG_36h11
         self.legacy = QCheckBox("Legacy pattern (older boards)")
         self.legacy.setToolTip("Tick this for ChArUco boards laid out the way OpenCV did before version 4.6.")
         self.marker_label = label("Marker size")
@@ -953,6 +968,8 @@ class Workbench(QWidget):
                 self.target_hint.setStyleSheet(f"color: {T.RED_TEXT};")
                 self.target_hint.setText(f"{count} boards per image: {e}")
                 target = None
+        if target != self._found_for:
+            self.found_note.hide()         # the settings are no longer the ones the images gave
         if target is not None and (target != self.project.target or count != self.project.board_count):
             self.project.target = target
             self.project.board_count = count
@@ -1168,6 +1185,7 @@ class Workbench(QWidget):
             pr.image_paths.extend(new)
             said = f"{len(new)} images added."
         self.result = None
+        self._looked = False        # new images: if nothing is found in them, look once at what they show
         self._say(said)
         self._refresh()
         if self.project.target is not None:
@@ -1231,14 +1249,75 @@ class Workbench(QWidget):
             self.project.excluded = set()
             self.result = None
             good = sum(d.usable for d in dets)
-            self._say(f"Detection finished: {good} of {len(dets)} images usable.")
-            if not good:
-                self.tabs.setCurrentIndex(0)  # nothing found: the target settings are the first suspect
+            found, self._found_said = self._found_said, ""
+            self._say(f"Detection finished: {good} of {len(dets)} images usable." + (" The board was set from the images." if found else ""))
             self._refresh()
+            if not good and not self._looked:
+                # Nothing found: the target settings are the first suspect. See what the images show.
+                self.find_board_in_images(asked=False)
+                return
+            if not good:
+                self.tabs.setCurrentIndex(0)
             if good:
                 self.run_calibration()
 
         self._start(job, done, "Detecting the target")
+
+    def find_board_in_images(self, asked: bool = True) -> None:
+        """Look at a few images of camera 1, work out which board they show, set it and detect again.
+
+        asked: the button was pressed. Otherwise this follows a detection that found nothing, once for a set of images.
+        """
+        paths = list(self.project.paths_of(0))
+        if not paths:
+            if asked:
+                self._say("Add images first: the board is worked out from them.")
+            return
+        if self._busy():
+            return
+        self._looked = True
+        step = max(1, len(paths) // LOOK_AT)
+        some = paths[::step][:LOOK_AT]
+        current = self.project.target
+
+        def job(_progress):
+            return recognise([read_gray(q) for q in some], current)
+
+        def done(found):
+            if found is None:
+                self.tabs.setCurrentIndex(0)
+                self._say("Could not tell which board these images show. Set it here: kind, counts and marker family.")
+                self._refresh()
+                return
+            t = found.target
+            if current is not None and same_geometry(t, current):
+                self.tabs.setCurrentIndex(0)
+                self._say("The images show the board that is set: " + found.sentence()
+                          + ("" if asked else " Detection still found nothing in most images: look at the images themselves."))
+                self._refresh()
+                return
+            boards = self.boards.value()
+            self._fill_fields(t)
+            self.preset.blockSignals(True)
+            self.preset.setCurrentIndex(max(0, self.preset.findData(t.part_number)) if t.part_number else 0)
+            self.preset.blockSignals(False)
+            self.boards.blockSignals(True)
+            self.boards.setValue(boards if t.kind in NUMBERED else 1)
+            self.boards.blockSignals(False)
+            self._target_changed()
+            if self.project.target is None:
+                self.tabs.setCurrentIndex(0)
+                self._say("Found " + found.sentence() + " These settings need a look before detection can run.")
+                return
+            self._found_said = "Board set from the images: " + found.sentence()
+            self._say("Board from the images: " + found.short())
+            self._found_for = self.project.target
+            self.found_note.setText(self._found_said)
+            self.found_note.show()
+            self._left_out = " Board from the images: " + found.short() + self._left_out   # with the calibration that follows
+            self.run_detection()
+
+        self._start(job, done, "Working out which board the images show")
 
     def run_calibration(self):
         target = self.project.target
