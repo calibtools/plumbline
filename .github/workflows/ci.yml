@@ -35,5 +35,6 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then BIN=dist/Plumbline.app/Contents/MacOS/Plumbline; else BIN=dist/Plumbline/Plumbline; fi
           "$BIN" | tee smoke.txt || true
+          if grep -q SMOKE_FAILED smoke.txt; then exit 1; fi
           grep -q SMOKE_OK smoke.txt || { [ "$RUNNER_OS" = "Windows" ] && echo "No console output on Windows windowed builds; checking the file exists" && test -f dist/Plumbline/Plumbline.exe; }
           du -sm dist | tail -1

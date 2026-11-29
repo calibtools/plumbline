@@ -97,3 +97,18 @@ def test_the_version_reads_the_same_everywhere():
     # The downloads and the tag are named from the file form.
     workflow = (root / ".github" / "workflows" / "package.yml").read_text()
     assert workflow.count("steps.v.outputs.file") >= 6 and "Plumbline-${{ steps.v.outputs.file }}-${{ matrix.name }}" in workflow
+
+
+def test_the_check_run_inside_every_installed_app():
+    """From rendered images to a focal length, starting from a wrong board setting."""
+    from plumbline import selfcheck
+
+    line = selfcheck.self_check()
+    assert line.startswith("board=charuco-11x8 images=") and " fx=1" in line and " rms=0.0" in line
+    # A result that is off is reported, not passed.
+    from unittest import mock
+
+    with mock.patch.object(selfcheck, "OFF_BY_MOST_PX", 0.0), pytest.raises(RuntimeError, match="focal length"):
+        selfcheck.self_check()
+    launcher = (__import__("pathlib").Path(__file__).resolve().parent.parent / "packaging" / "launch.py").read_text()
+    assert "self_check()" in launcher and "SMOKE_FAILED" in launcher and "sys.exit(code)" in launcher
