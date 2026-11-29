@@ -5,7 +5,10 @@ first stable release. Builds before a release are numbered betas: `0.1.0 beta 1`
 
 ## 0.1.0 (in beta)
 
-First public version. Current build: 0.1.0 beta 3.
+First public version. Current build: 0.1.0 beta 4.
+
+New in beta 4
+- With several cameras the board is also worked out from the other cameras' images when camera 1's do not show it.
 
 New in beta 3
 - Several boards per image now work with two or more cameras as well. Each board in each set of images counts for the fit; the window shows one row per pair or set, with every board of an image together. Solving the boards as one fixed object stays for one camera.
